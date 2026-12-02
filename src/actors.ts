@@ -50,7 +50,8 @@ export function droneModel(heavy: boolean) {
     body = new T.Mesh(orb, metal(heavy ? "#ac7743" : "#a2b4b9"));
   body.scale.set(heavy ? 0.78 : 0.46, heavy ? 0.47 : 0.27, heavy ? 0.64 : 0.43);
   root.add(body);
-  const eyes: T.Mesh[] = [];
+  const eyes: T.Mesh[] = [],
+    blades: T.Mesh[] = [];
   for (const s of [-1, 1]) {
     box(
       root,
@@ -69,15 +70,17 @@ export function droneModel(heavy: boolean) {
       rotor.rotation.x = Math.PI / 2;
       rotor.position.set(s * (heavy ? 0.81 : 0.55), 0.14, t * 0.31);
       root.add(rotor);
-      box(
-        root,
-        rotor.position.x,
-        0.14,
-        t * 0.31,
-        size * 1.65,
-        0.025,
-        0.085,
-        "#9aa9a9",
+      blades.push(
+        box(
+          root,
+          rotor.position.x,
+          0.14,
+          t * 0.31,
+          size * 1.65,
+          0.025,
+          0.085,
+          "#9aa9a9",
+        ),
       );
       eyes.push(
         box(
@@ -107,7 +110,12 @@ export function droneModel(heavy: boolean) {
   );
   eyes.push(eye);
   box(root, 0, -0.18, 0, 0.22, 0.16, 0.33, "#39434a");
-  return { root, eyes };
+  return {
+    root,
+    eyes,
+    animate: (t: number) =>
+      blades.forEach((b, i) => (b.rotation.y = t * 9 * (i % 2 ? 1 : -1))),
+  };
 }
 export class Sound {
   ctx?: AudioContext;

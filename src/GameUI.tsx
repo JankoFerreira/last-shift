@@ -3,6 +3,12 @@ import { createRoot } from "react-dom/client";
 export type Mode = "menu" | "active" | "paused" | "dead" | "won";
 export interface DisplayState {
   mode: Mode;
+  weapon: string;
+  grenades: number;
+  chain: number;
+  beat: boolean;
+  crouched: boolean;
+  aimed: boolean;
   hp: number;
   ammo: number;
   wave: number;
@@ -30,7 +36,12 @@ function Hud({ state: s }: { state: DisplayState }) {
         <span id="left">{s.remaining} HOSTILES</span>
       </header>
       <div id="notice">{s.notice}</div>
-      <div id="reticle">+</div>
+      <div id="reticle" className={s.aimed ? "aimed" : ""}>
+        +
+      </div>
+      <div className={"pulse " + (s.beat ? "accent" : "")}>
+        <i /> {s.chain ? "BEAT ×" + s.chain : "120 BPM"} <i />
+      </div>
       <div id="hit" style={{ opacity: Number(s.hit) }}>
         ×
       </div>
@@ -43,9 +54,13 @@ function Hud({ state: s }: { state: DisplayState }) {
           </div>
         </div>
         <div className="weapon">
-          <small>SERVICE PISTOL</small>
+          <small>
+            {s.crouched ? "CROUCHED · " : ""}
+            {s.weapon.toUpperCase()}
+          </small>
           <strong id="ammo">{String(s.ammo).padStart(2, "0")}</strong>{" "}
           <em>/ ∞</em>
+          <small>G · PULSE {s.grenades}</small>
           <small id="reload">
             {s.reloading ? "RELOADING" : s.ammo === 0 ? "[ R ] RELOAD" : ""}
           </small>
@@ -61,6 +76,11 @@ const controls = [
   ["Space", "Jump"],
   ["Shift", "Sprint"],
   ["R", "Reload"],
+  ["RMB", "Aim"],
+  ["C / Ctrl", "Crouch"],
+  ["1–3", "Weapons"],
+  ["G", "Grenade"],
+  ["M", "Music"],
   ["Esc", "Pause"],
 ];
 function Menu({ state: s, play }: { state: DisplayState; play: () => void }) {
@@ -85,7 +105,7 @@ function Menu({ state: s, play }: { state: DisplayState; play: () => void }) {
             ? "OPERATIONS ON HOLD"
             : ended
               ? "SHIFT REPORT   /   DEPOT 07"
-              : "NIGHT OPERATIONS   /   SURVIVAL"}
+              : "NIGHT OPERATIONS   /   RHYTHM ASSAULT"}
         </p>
         <h1>
           {title[0]}
@@ -101,9 +121,9 @@ function Menu({ state: s, play }: { state: DisplayState; play: () => void }) {
             "The drones overran the yard on wave " + s.wave + "."
           ) : (
             <>
-              Hostile drones are breaching the freight yard.
+              Drones overhead. Sentinels on the tracks.
               <br />
-              Hold the depot for five waves.
+              Hold for five waves. Land hits on the beat to build your score.
             </>
           )}
         </p>

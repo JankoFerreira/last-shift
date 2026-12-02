@@ -1,7 +1,9 @@
+import { lightDepot, bevelPanels } from "./lighting";
 import "./style.css";
+import { weapons, buildWeapon, walkerModel, nextFootstep } from "./arsenal";
 import * as T from "three";
 import { blocks, gates, buildYard, metal } from "./yard";
-import { gunModel, droneModel, Sound } from "./actors";
+import { droneModel, Sound } from "./actors";
 import { createGameUI, type Mode } from "./GameUI";
 const display = createGameUI(document.getElementById("root")!, play);
 let uiError = "";
@@ -18,6 +20,12 @@ function makeRenderer() {
   } catch (e) {
     display({
       mode: "menu",
+      weapon: "Service pistol",
+      grenades: 2,
+      chain: 0,
+      beat: false,
+      crouched: false,
+      aimed: false,
       hp: 100,
       ammo: 12,
       wave: 1,
@@ -38,11 +46,26 @@ function makeRenderer() {
 }
 const renderer = makeRenderer();
 renderer.autoClear = false;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.autoUpdate = false;
+renderer.shadowMap.needsUpdate = true;
+renderer.shadowMap.type = T.PCFShadowMap;
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.6));
 const { pick, lamps, rain } = buildYard(scene),
   view = new T.Scene(),
   gunCam = new T.PerspectiveCamera(55, 1, 0.015, 4),
-  { gun, slide, mag, flash } = gunModel();
+  models = weapons.map((_, i) => buildWeapon(i));
+lightDepot(scene, view);
+models.forEach((m) => bevelPanels(m.gun));
+const patrol = walkerModel(),
+  escort = droneModel(true);
+patrol.root.position.set(2, 0.96, 7.6);
+patrol.root.rotation.y = -0.66;
+escort.root.position.set(3, 2.8, 4);
+escort.root.rotation.y = -0.63;
+bevelPanels(patrol.root);
+scene.add(patrol.root, escort.root);
+let { gun, slide, mag, flash } = models[0];
 gun.scale.setScalar(0.84);
 view.add(gun, new T.HemisphereLight(0xe0efff, 0x707b85, 2.5));
 const keyLight = new T.DirectionalLight(0xffdcac, 2.6);
@@ -100,7 +123,49 @@ let mode: Mode = "menu",
 try {
   best = Number(localStorage.getItem("last-shift.best")) || 0;
 } catch {}
+let slot = 0,
+  magazines = [12, 28, 6],
+  grenades = 2,
+  aim = false,
+  held = false,
+  ads = 0,
+  stance = 0,
+  cooldown = 0,
+  draw = 0,
+  stride = 0,
+  moving = false,
+  beat = -1,
+  chain = 0;
+let music = true;
+const muzzleLight = new T.PointLight(0xffba69, 0, 6);
+scene.add(muzzleLight);
+const beatLength = 60 / 120;
+const projectileShape = new T.IcosahedronGeometry(1, 1);
+type Shot = {
+  mesh: T.Mesh;
+  velocity: T.Vector3;
+  time: number;
+  grenade: boolean;
+};
+const projectiles: Shot[] = [];
+function switchTo(n: number) {
+  if (n === slot) return;
+  magazines[slot] = ammo;
+  view.remove(gun);
+  slot = n;
+  ({ gun, slide, mag, flash } = models[n]);
+  gun.scale.setScalar(0.84);
+  view.add(gun);
+  ammo = magazines[n];
+  reload = 0;
+  draw = 0.22;
+  held = false;
+  kick = 0;
+}
 type Drone = ReturnType<typeof droneModel> & {
+  walker: boolean;
+  destination: T.Vector2;
+  pathTime: number;
   heavy: boolean;
   health: number;
   state: "hunt" | "warn" | "charge" | "recover";
@@ -136,6 +201,12 @@ function announce(s: string, time = 1.7) {
 function updateHUD() {
   display({
     mode,
+    weapon: weapons[slot].name,
+    grenades,
+    chain,
+    beat: clock % beatLength < 0.085,
+    crouched: stance > 0.6,
+    aimed: ads > 0.7,
     hp: Math.ceil(hp),
     ammo,
     wave,
@@ -159,6 +230,7 @@ function updateHUD() {
 function menu(m: Mode) {
   mode = m;
   keys.clear();
+  held = aim = false;
   jump = false;
   if (document.pointerLockElement) document.exitPointerLock();
   const end = m === "dead" || m === "won";
@@ -171,6 +243,7 @@ function menu(m: Mode) {
   updateHUD();
 }
 function waveStart() {
+  grenades = Math.min(3, grenades + (wave > 1 ? 1 : 0));
   queued = 2 + wave * 2;
   spawned = 0;
   gate = wave === 1 ? 0 : (wave - 1) % 3;
@@ -179,8 +252,11 @@ function waveStart() {
   announce("WAVE 0" + wave + "   /   GATE 0" + (gate + 1), 2);
 }
 function reset() {
+  while (traces.length) clearTrace(traces.length - 1);
   for (const a of enemies) scene.remove(a.root);
   enemies.length = 0;
+  for (const r of rings) scene.remove(r.mesh);
+  rings.length = 0;
   for (const p of sparks) scene.remove(p.mesh);
   sparks.length = 0;
   player.set(0, 0, 10);
@@ -198,6 +274,17 @@ function reset() {
     pickTimer =
       0;
   grounded = true;
+  for (const p of projectiles) scene.remove(p.mesh);
+  projectiles.length = 0;
+  switchTo(0);
+  magazines = [12, 28, 6];
+  held = aim = false;
+  grenades = 2;
+  beat = -1;
+  ads = stance = cooldown = draw = stride = chain = 0;
+  muzzleLight.intensity = 0;
+  camera.fov = 72;
+  camera.updateProjectionMatrix();
   hp = 100;
   ammo = 12;
   wave = 1;
@@ -232,8 +319,12 @@ addEventListener("blur", () => {
 });
 addEventListener("mousemove", (e) => {
   if (mode === "active") {
-    yaw -= e.movementX * 0.0022;
-    pitch = T.MathUtils.clamp(pitch - e.movementY * 0.0022, -1.47, 1.47);
+    yaw -= e.movementX * 0.0022 * (1 - 0.46 * ads);
+    pitch = T.MathUtils.clamp(
+      pitch - e.movementY * 0.0022 * (1 - 0.46 * ads),
+      -1.47,
+      1.47,
+    );
   }
 });
 addEventListener("keydown", (e) => {
@@ -246,66 +337,208 @@ addEventListener("keydown", (e) => {
   }
   keys.add(e.code);
   if (e.repeat) return;
+  if (["Digit1", "Digit2", "Digit3"].includes(e.code))
+    switchTo(Number(e.code.slice(-1)) - 1);
+  if (e.code === "KeyG" && grenades > 0) {
+    look();
+    const v = camera.getWorldDirection(new T.Vector3());
+    launch(
+      camera.position.clone().addScaledVector(v, 0.4),
+      v.multiplyScalar(16).add(new T.Vector3(0, 4, 0)),
+      true,
+    );
+    grenades--;
+    sound.tone(410, 730, 0.09, 0.09);
+  }
+  if (e.code === "KeyM") {
+    music = !music;
+    announce(music ? "SOUNDTRACK ON" : "SOUNDTRACK OFF");
+  }
   if (e.code === "Space") jump = true;
-  if (e.code === "KeyR" && !reload && ammo < 12) {
-    reload = 1.05;
+  if (e.code === "KeyR" && !reload && ammo < weapons[slot].capacity) {
+    reload = weapons[slot].reload;
     sound.tone(310, 120, 0.07, 0.09, "triangle");
   }
 });
 addEventListener("keyup", (e) => keys.delete(e.code));
 function look() {
   camera.position.copy(player);
-  camera.position.y += 1.58;
+  camera.position.y += 1.58 - 0.82 * stance;
   camera.rotation.order = "YXZ";
   camera.rotation.set(pitch, yaw, 0);
 }
 function fire() {
-  if (mode !== "active" || reload) return;
-  if (ammo === 0) {
-    sound.tone(180, 80, 0.04, 0.07, "square");
+  if (mode !== "active" || reload || draw > 0 || cooldown > 0) return;
+  if (!ammo) {
+    if (!held || slot !== 1) sound.tone(180, 80, 0.04, 0.07, "square");
     return;
   }
   ammo--;
   shots++;
   kick = 1;
-  sound.fire();
+  cooldown = weapons[slot].interval;
   look();
-  camera.getWorldDirection(dir);
-  ray.set(camera.position, dir);
-  let nearest = 100,
-    enemy: Drone | undefined;
-  for (const b of bounds) {
-    if (ray.intersectBox(b, tmp))
-      nearest = Math.min(nearest, tmp.distanceTo(ray.origin));
-  }
-  for (const a of enemies) {
-    a.root.updateMatrixWorld(true);
-    const caster = new T.Raycaster(ray.origin, dir, 0, nearest);
-    const contact = caster.intersectObject(a.root, true)[0];
-    if (contact && contact.distance < nearest) {
-      nearest = contact.distance;
-      enemy = a;
+  sound.fire();
+  if (slot)
+    sound.tone(
+      slot === 1 ? 620 : 105,
+      slot === 1 ? 160 : 31,
+      slot === 1 ? 0.08 : 0.31,
+      0.16,
+      "triangle",
+    );
+  const phase = clock % beatLength,
+    onBeat = Math.min(phase, beatLength - phase) < 0.095;
+  let landed = false;
+  for (let i = 0; i < weapons[slot].pellets; i++) {
+    camera.getWorldDirection(dir);
+    if (i) {
+      const spread = (ads ? 0.045 : 0.085) * Math.sqrt(i / 6),
+        angle = i * 2.4;
+      dir
+        .add(
+          new T.Vector3(
+            Math.cos(angle) * spread,
+            Math.sin(angle) * spread,
+            0,
+          ).applyQuaternion(camera.quaternion),
+        )
+        .normalize();
+    }
+    ray.set(camera.position, dir);
+    let nearest = 85,
+      enemy: Drone | undefined;
+    for (const b of bounds)
+      if (ray.intersectBox(b, tmp))
+        nearest = Math.min(nearest, tmp.distanceTo(ray.origin));
+    for (const a of enemies) {
+      a.root.updateMatrixWorld(true);
+      const contact = new T.Raycaster(
+        ray.origin,
+        dir,
+        0,
+        nearest,
+      ).intersectObject(a.root, true)[0];
+      if (contact && contact.distance < nearest) {
+        nearest = contact.distance;
+        enemy = a;
+      }
+    }
+    if (i === 0) {
+      const start = camera.position
+        .clone()
+        .add(
+          new T.Vector3(0.13 * (1 - ads), -0.11, -0.48).applyQuaternion(
+            camera.quaternion,
+          ),
+        );
+      const end = ray.at(nearest, new T.Vector3());
+      const line = new T.Line(
+        new T.BufferGeometry().setFromPoints([start, end]),
+        traceMaterials[slot],
+      );
+      scene.add(line);
+      traces.push({ line, time: 0.045 });
+    }
+    if (nearest < 85) explode(ray.at(nearest, tmp), enemy ? 3 : 1);
+    if (enemy) {
+      landed = true;
+      strike(enemy, 1);
     }
   }
-  if (nearest < 100) explode(ray.at(nearest, tmp), enemy ? 4 : 2);
-  if (enemy) {
+  if (landed) {
     hits++;
     hit = 0.16;
-    enemy.blink = 0.12;
-    enemy.health--;
-    sound.tone(930, 530, 0.075, 0.065, "triangle");
-    if (enemy.health <= 0) {
-      score += enemy.heavy ? 260 : 100;
-      explode(enemy.root.position, 12);
-      scene.remove(enemy.root);
-      enemies.splice(enemies.indexOf(enemy), 1);
-    }
-  }
+    chain = onBeat ? Math.min(12, chain + 1) : 0;
+    if (onBeat) score += chain * 10;
+    sound.tone(onBeat ? 1220 : 930, 530, 0.075, 0.065, "triangle");
+  } else chain = 0;
   updateHUD();
 }
+function strike(a: Drone, n: number) {
+  a.health -= n;
+  a.blink = 0.14;
+  if (a.health > 0) return;
+  score += a.walker ? 190 : a.heavy ? 260 : 100;
+  explode(a.root.position, 14);
+  scene.remove(a.root);
+  enemies.splice(enemies.indexOf(a), 1);
+}
+function launch(pos: T.Vector3, velocity: T.Vector3, grenade: boolean) {
+  const mesh = new T.Mesh(
+    projectileShape,
+    metal(grenade ? "#82ffe7" : "#ff44ae", true),
+  );
+  mesh.scale.setScalar(grenade ? 0.19 : 0.135);
+  mesh.position.copy(pos);
+  scene.add(mesh);
+  projectiles.push({ mesh, velocity, time: grenade ? 1.18 : 3.5, grenade });
+}
+function stepProjectiles(dt: number) {
+  for (let i = projectiles.length - 1; i >= 0; i--) {
+    const p = projectiles[i],
+      pos = p.mesh.position;
+    const next = pos.clone().addScaledVector(p.velocity, dt);
+    if (p.grenade) {
+      p.velocity.y -= 13 * dt;
+      if (next.y < 0.16) {
+        next.y = 0.16;
+        p.velocity.y = Math.abs(p.velocity.y) * 0.36;
+        p.velocity.x *= 0.84;
+        p.velocity.z *= 0.84;
+      }
+    }
+    const wall = bounds.some((b) => b.containsPoint(next));
+    if (!wall) pos.copy(next);
+    else if (p.grenade) {
+      p.velocity.multiplyScalar(-0.32);
+    } else p.time = 0;
+    if (
+      !p.grenade &&
+      Math.hypot(pos.x - player.x, pos.z - player.z) < 0.48 &&
+      pos.y >= player.y &&
+      pos.y < camera.position.y + 0.16
+    ) {
+      damage(8);
+      p.time = 0;
+    }
+    p.time -= dt;
+    if (p.time > 0) continue;
+    if (p.grenade) {
+      sound.tone(150, 25, 0.5, 0.36, "sawtooth");
+      explode(pos, 48);
+      const blast = new T.Mesh(projectileShape, blastMaterial);
+      blast.position.copy(pos);
+      scene.add(blast);
+      rings.push({ mesh: blast, age: 0 });
+      for (const a of [...enemies]) {
+        const d = pos.distanceTo(a.root.position);
+        if (d < 7.5) strike(a, d < 4.5 ? 8 : 3);
+      }
+    }
+    scene.remove(p.mesh);
+    projectiles.splice(i, 1);
+  }
+}
+const blastMaterial = new T.MeshBasicMaterial({
+  color: 0x7effe6,
+  wireframe: true,
+  transparent: true,
+  opacity: 0.34,
+});
+const rings: { mesh: T.Mesh; age: number }[] = [];
 canvas.onmousedown = (e) => {
-  if (e.button === 0) fire();
+  if (mode !== "active") return;
+  if (e.button === 2) aim = true;
+  if (e.button === 0) {
+    held = true;
+    fire();
+  }
 };
+addEventListener("mouseup", (e) => {
+  if (e.button === 2) aim = false;
+  if (e.button === 0) held = false;
+});
 canvas.oncontextmenu = (e) => e.preventDefault();
 function over(x: number, z: number, r: number, b: (typeof blocks)[number]) {
   return Math.abs(x - b.x) < b.w / 2 + r && Math.abs(z - b.z) < b.d / 2 + r;
@@ -318,7 +551,22 @@ function move(dt: number) {
     x /= len;
     z /= len;
   }
-  const speed = keys.has("ShiftLeft") || keys.has("ShiftRight") ? 9.3 : 6.3,
+  moving = !!len;
+  stance = T.MathUtils.damp(
+    stance,
+    keys.has("KeyC") || keys.has("ControlLeft") ? 1 : 0,
+    15,
+    dt,
+  );
+  ads = T.MathUtils.damp(ads, aim && !reload ? 1 : 0, 17, dt);
+  const speed =
+      stance > 0.3
+        ? 3.1
+        : ads > 0.4
+          ? 4
+          : keys.has("ShiftLeft") || keys.has("ShiftRight")
+            ? 9.3
+            : 6.3,
     s = Math.sin(yaw),
     c = Math.cos(yaw);
   if (jump && grounded) {
@@ -326,13 +574,14 @@ function move(dt: number) {
     grounded = false;
   }
   jump = false;
+  if (len && grounded) stride += dt * speed * 1.65;
   const dx = (x * c + z * s) * speed * dt,
     dz = (-x * s + z * c) * speed * dt;
   function clear(x: number, z: number) {
     return !blocks.some((b) => b.h > player.y + 0.015 && over(x, z, 0.28, b));
   }
   const nx = T.MathUtils.clamp(player.x + dx, -19.7, 19.7),
-    nz = T.MathUtils.clamp(player.z + dz, -18.6, 18.6);
+    nz = T.MathUtils.clamp(player.z + dz, -18.6, 31.5);
   if (clear(nx, player.z)) player.x = nx;
   if (clear(player.x, nz)) player.z = nz;
   let floor = 0;
@@ -350,14 +599,18 @@ function move(dt: number) {
 }
 function spawn() {
   const heavy = wave >= 2 && (spawned + wave) % 3 === 0,
-    model = droneModel(heavy),
+    walker = !heavy && spawned % 3 === 1,
+    model = walker ? walkerModel() : droneModel(heavy),
     [x, z] = gates[gate];
-  model.root.position.set(x, 1.58, z);
+  model.root.position.set(x, walker ? 0.96 : 1.58, z);
   scene.add(model.root);
   enemies.push({
     ...model,
+    walker,
+    destination: new T.Vector2(x, z),
+    pathTime: 0,
     heavy,
-    health: heavy ? 5 : 2,
+    health: walker ? 4 : heavy ? 5 : 2,
     state: "hunt",
     timer: 0,
     dx: 0,
@@ -367,7 +620,7 @@ function spawn() {
   });
   queued--;
   spawned++;
-  gate = (gate + 1) % 3;
+  gate = (gate + 1) % gates.length;
   spawnTimer = Math.max(1.1, 3.1 - wave * 0.32);
 }
 function damage(n: number) {
@@ -384,6 +637,61 @@ function drones(dt: number) {
       d = Math.hypot(dx, dz) || 0.001;
     a.timer -= dt;
     a.blink -= dt;
+    a.animate(clock * (a.walker ? 5 : 8) + a.phase);
+    if (a.walker) {
+      a.root.rotation.y = Math.atan2(dx, dz);
+      const origin = p.clone();
+      origin.y += 0.35;
+      const target = camera.position.clone().sub(origin),
+        range = target.length();
+      target.normalize();
+      ray.set(origin, target);
+      const visible = !bounds.some(
+        (b) => ray.intersectBox(b, tmp) && tmp.distanceTo(origin) < range,
+      );
+      if (a.state === "warn" && a.timer <= 0) {
+        launch(
+          origin,
+          new T.Vector3(a.dx, a.root.userData.elevation, a.dz).multiplyScalar(
+            10.5,
+          ),
+          false,
+        );
+        a.state = "recover";
+        a.timer = 1.7;
+      } else if (a.state === "recover" && a.timer <= 0) {
+        a.state = "hunt";
+      } else if (a.state === "hunt" && visible && range < 22 && a.timer <= 0) {
+        a.dx = target.x;
+        a.dz = target.z;
+        a.root.userData.elevation = target.y;
+        a.state = "warn";
+        a.timer = 0.62;
+        sound.tone(270, 470, 0.14, 0.045);
+      }
+      if (a.state === "hunt" && (!visible || range > 13)) {
+        a.pathTime -= dt;
+        if (a.pathTime <= 0) {
+          a.destination.copy(nextFootstep(p, player));
+          a.pathTime = 0.32;
+        }
+        const vx = a.destination.x - p.x,
+          vz = a.destination.y - p.z,
+          dist = Math.hypot(vx, vz);
+        if (dist > 0.04) {
+          const step = Math.min(dist, dt * 2.7);
+          p.x += (vx / dist) * step;
+          p.z += (vz / dist) * step;
+        }
+      }
+      p.y = 0.96 + 0.035 * Math.sin(clock * 8 + a.phase);
+      for (const e of a.eyes)
+        e.material = metal(
+          a.blink > 0 ? "#ffffff" : a.state === "warn" ? "#fff1af" : "#ff47ae",
+          true,
+        );
+      continue;
+    }
     let vx = 0,
       vz = 0;
     if (a.state === "hunt") {
@@ -426,7 +734,8 @@ function drones(dt: number) {
           (b) => b.h > p.y - 0.2 && over(p.x + vx * dt, p.z + vz * dt, 0.45, b),
         ) ||
         Math.abs(p.x + vx * dt) > 20 ||
-        Math.abs(p.z + vz * dt) > 19
+        p.z + vz * dt < -19 ||
+        p.z + vz * dt > 32
       ) {
         a.state = "recover";
         a.timer = 1.55;
@@ -460,7 +769,7 @@ function drones(dt: number) {
       }
     }
     p.x = T.MathUtils.clamp(p.x + vx * dt, -20, 20);
-    p.z = T.MathUtils.clamp(p.z + vz * dt, -19, 19);
+    p.z = T.MathUtils.clamp(p.z + vz * dt, -19, 32);
     p.y = T.MathUtils.damp(p.y, target, 4, dt);
     for (const eye of a.eyes)
       eye.material = metal(
@@ -481,9 +790,55 @@ function drones(dt: number) {
       a.state === "recover" ? 0.3 : Math.sin(clock * 4 + a.phase) * 0.035;
   }
 }
+const traceMaterials = ["#ffe5a9", "#73eeff", "#ffc592"].map(
+  (color) =>
+    new T.LineBasicMaterial({ color, transparent: true, opacity: 0.58 }),
+);
+const traces: { line: T.Line; time: number }[] = [];
+function clearTrace(i: number) {
+  const { line } = traces[i];
+  scene.remove(line);
+  line.geometry.dispose();
+  traces.splice(i, 1);
+}
 function tick(dt: number) {
+  for (let i = traces.length - 1; i >= 0; i--)
+    if ((traces[i].time -= dt) <= 0) clearTrace(i);
   clock += dt;
   move(dt);
+  cooldown = Math.max(0, cooldown - dt);
+  draw = Math.max(0, draw - dt);
+  if (held && slot === 1 && ammo > 0) fire();
+  stepProjectiles(dt);
+  if (mode !== "active") return;
+  for (let i = rings.length - 1; i >= 0; i--) {
+    const r = rings[i];
+    r.age += dt;
+    r.mesh.scale.setScalar(0.3 + r.age * 32);
+    if (r.age > 0.23) {
+      scene.remove(r.mesh);
+      rings.splice(i, 1);
+    }
+  }
+  const pulse = Math.floor(clock / beatLength);
+  if (pulse !== beat) {
+    beat = pulse;
+    if (music) {
+      sound.tone(beat % 4 === 0 ? 95 : 69, 36, 0.14, 0.1);
+      if (beat % 2) sound.tone(390, 135, 0.055, 0.045, "triangle");
+      sound.tone(
+        [110, 110, 131, 98][Math.floor(beat / 2) % 4],
+        55,
+        0.18,
+        0.045,
+        "triangle",
+      );
+    }
+  }
+  muzzleLight.position.copy(camera.position);
+  muzzleLight.intensity = kick * kick * 3;
+  camera.fov = 72 - ads * 21;
+  camera.updateProjectionMatrix();
   kick = Math.max(0, kick - dt * 7.5);
   hit -= dt;
   hurt = Math.max(0, hurt - dt * 2.2);
@@ -491,7 +846,7 @@ function tick(dt: number) {
   if (reload) {
     reload = Math.max(0, reload - dt);
     if (!reload) {
-      ammo = 12;
+      ammo = weapons[slot].capacity;
       sound.tone(630, 220, 0.06, 0.09, "triangle");
     }
   }
@@ -554,7 +909,12 @@ function frame(now: number) {
     }
     updateHUD();
   } else acc = 0;
+  patrol.root.visible = escort.root.visible = mode === "menu";
   if (mode === "menu") {
+    escort.root.position.y = 2.8 + Math.sin(now * 0.0019) * 0.18;
+    escort.root.rotation.z = Math.cos(now * 0.0014) * 0.1;
+    escort.animate(now * 0.008);
+    patrol.animate(Math.sin(now * 0.0009) * 0.3);
     camera.position.set(-3.7, 2.8, 13.5);
     camera.lookAt(4, 2, -9);
   }
@@ -562,9 +922,24 @@ function frame(now: number) {
   renderer.clear();
   renderer.render(scene, camera);
   if (mode === "active" || mode === "paused") {
-    const load = reload ? Math.sin(Math.PI * (1 - reload / 1.05)) : 0;
-    gun.position.set(0.245, -0.216 - load * 0.14, -0.485 + kick * 0.055);
-    gun.rotation.set(kick * 0.22 - load * 0.54, 0.21, load * -0.73);
+    const load = reload
+      ? Math.sin(Math.PI * (1 - reload / weapons[slot].reload))
+      : 0;
+    const bob = moving && grounded ? (1 - ads) * 0.013 : 0;
+    gun.position.set(
+      0.245 * (1 - ads) + Math.sin(stride) * bob,
+      -0.216 +
+        ads * (slot ? 0.09 : 0.112) -
+        load * 0.14 -
+        draw * 0.61 +
+        Math.cos(stride * 2) * bob,
+      -0.485 + kick * 0.055 - ads * 0.06,
+    );
+    gun.rotation.set(
+      kick * 0.22 - load * 0.54,
+      0.21 * (1 - ads),
+      load * -0.73 - draw * 0.9,
+    );
     slide.position.z = kick * 0.055;
     mag.position.y = -load * 0.23;
     flash.visible = kick > 0.69;
@@ -582,6 +957,11 @@ export function snapshot() {
     player: player.toArray(),
     yaw,
     pitch,
+    slot,
+    grenades,
+    stance,
+    ads,
+    projectiles: projectiles.length,
     grounded,
     ammo,
     reload,
@@ -597,6 +977,7 @@ export function snapshot() {
       p: a.root.position.toArray(),
       state: a.state,
       heavy: a.heavy,
+      walker: a.walker,
     })),
   };
 }

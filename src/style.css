@@ -220,3 +220,33 @@ small {
 #error:empty {
   display: none;
 }
+
+.pulse {
+  position: absolute;
+  bottom: 6vh;
+  left: 50%;
+  transform: translateX(-50%);
+  font:
+    700 12px Consolas,
+    monospace;
+  letter-spacing: 2px;
+  color: #bdd7db;
+}
+.pulse i {
+  display: inline-block;
+  width: 17px;
+  height: 3px;
+  background: #5b777d;
+  vertical-align: middle;
+}
+.pulse.accent i {
+  background: #8dffe6;
+  box-shadow: 0 0 9px #6efed8;
+}
+.aimed {
+  opacity: 0.4;
+}
+.controls {
+  max-width: 1000px;
+  line-height: 1.8;
+}

@@ -30,29 +30,23 @@ Open http://127.0.0.1:4173. The build writes a conventional static site plus the
 
 | Action | Input |
 | --- | --- |
-| Move | W, A, S, D |
-| Look | Mouse |
-| Jump | Space |
-| Sprint | Either Shift key |
-| Fire one round | Left click |
-| Reload | R |
-| Pause and release mouse | Esc |
+| Move / sprint / jump | WASD / Shift / Space |
+| Crouch | Hold C or left Ctrl |
+| Aim down sights | Hold right mouse |
+| Fire / reload | Left mouse / R |
+| Pistol / arc repeater / scattergun | 1 / 2 / 3 |
+| Throw a pulse grenade | G |
+| Toggle the synth rhythm track | M |
+| Pause | Esc |
 
-## Surviving the shift
+## Rhythm assault
 
-Red lights mark rush drones. The wider, amber drones lock their charge direction when their lights begin to flash. Sidestep and fire while their lights turn cyan in recovery. Each gate flashes before a drone enters. A wave begins with four drones and each subsequent wave adds two.
+Hold the freight depot and south rail siding for five waves. Shots within 95 ms of the 120 BPM pulse build a bonus chain. The pistol fires one round per click, the repeater fires continuously while held, and the scattergun fires seven pellets per shell. Each weapon retains its own magazine. Switch during a reload to cancel it.
 
-Jump onto the low lane dividers or take the shortcut from the loading dock onto the green container marked D–14. The green medical case behind the NORTHLINE container restores up to 45 health and returns after 17 seconds or between waves. Spare magazines are unlimited. A reload takes 1.05 seconds and pauses with the game.
+Red drones rush the player. Amber drones lock their charge direction after flashing. Pink ground sentinels walk around cover and telegraph a slow plasma bolt. Dodge sideways or crouch behind a lane divider. The rail platform opens a second loop behind the starting position. The green medical case on the northwest route restores up to 45 health.
 
-Rush drones award 100 points and heavy drones award 260. Accuracy counts hits divided by rounds fired. The best completed-run score is saved in this browser when local storage is available.
+Start with two bouncing pulse grenades. Each new wave replenishes one, up to three. Close blasts deal more damage. Accuracy counts shots with at least one pellet hitting an enemy. Grenade kills count towards score.
 
-## Source layout
+## Source
 
-- `src/GameUI.tsx` renders the React menus, HUD and score screen.
-- `src/main.ts` handles controls, collision, encounters, HUD and game states.
-- `src/yard.ts` builds depot architecture, collision bounds and signage.
-- `src/atmosphere.ts` draws the yard crane, rain, lamp halos and wet-ground effects.
-- `src/actors.ts` builds the procedural drone and pistol models and synthesizes audio.
-- `standalone.mjs` inlines the production bundle into a portable HTML file.
-
-Three.js is distributed under the MIT license included in THIRD-PARTY-LICENSES.txt.
+React renders the HUD and menu. Three.js handles the arena, weapons, animated enemies, wet-ground reflections and player camera. All graphics and sounds are generated locally. The MIT notices are in THIRD-PARTY-LICENSES.txt.

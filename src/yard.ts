@@ -8,6 +8,7 @@ export const gates = [
   [0, -19],
   [20, 2],
   [-20, -5],
+  [0, 32],
 ];
 let seed = 74;
 function random() {
@@ -96,6 +97,16 @@ export function buildYard(scene: T.Scene) {
   scene.add(new T.HemisphereLight(0xc4ddf0, 0x718086, 1.85));
   const sun = new T.DirectionalLight(0xffdcac, 2.1);
   sun.position.set(-14, 25, 12);
+  sun.castShadow = true;
+  Object.assign(sun.shadow.camera, {
+    left: -38,
+    right: 38,
+    top: 40,
+    bottom: -36,
+    far: 100,
+  });
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.normalBias = 0.055;
   scene.add(sun);
   const yard = new T.Group();
   scene.add(yard);
@@ -135,6 +146,7 @@ export function buildYard(scene: T.Scene) {
     }),
   );
   ground.rotation.x = -Math.PI / 2;
+  ground.receiveShadow = true;
   scene.add(ground);
   function reflection(
     x: number,
@@ -248,7 +260,8 @@ export function buildYard(scene: T.Scene) {
   for (const [gx, gz] of gates) {
     const group = new T.Group();
     group.position.set(gx, 0, gz);
-    group.rotation.y = gx > 0 ? -Math.PI / 2 : gx < 0 ? Math.PI / 2 : 0;
+    group.rotation.y =
+      gx > 0 ? -Math.PI / 2 : gx < 0 ? Math.PI / 2 : gz > 0 ? Math.PI : 0;
     yard.add(group);
     for (const s of [-1, 1]) {
       box(group, s * 3.1, 2.4, 0, 0.42, 4.8, 0.55, "#76818a");
@@ -269,16 +282,25 @@ export function buildYard(scene: T.Scene) {
   }
   for (const s of [-1, 1]) {
     for (const x of [-12, 12]) {
-      box(yard, x, 2.7, s * 21, 16.5, 5.4, 1.4, "#465866");
+      box(yard, x, 2.7, s > 0 ? 34 : -21, 16.5, 5.4, 1.4, "#465866");
       for (let n = 0; n < 16; n++)
-        box(yard, x - 7.5 + n, 2.6, s * 20.25, 0.08, 5.1, 0.12, "#586876");
+        box(
+          yard,
+          x - 7.5 + n,
+          2.6,
+          s > 0 ? 33.25 : -20.25,
+          0.08,
+          5.1,
+          0.12,
+          "#586876",
+        );
     }
-    for (const z of [-15, 13])
+    for (const z of [-15, 13, 29])
       box(yard, s * 22, 2.7, z, 1.4, 5.4, 17, "#475963");
   }
   for (let i = 0; i < 42; i++) {
     const x = random() * 100 - 50,
-      z = (random() > 0.5 ? -1 : 1) * (29 + random() * 15),
+      z = (random() > 0.5 ? -1 : 1) * (38 + random() * 15),
       h = 4 + random() * 12;
     box(yard, x, h / 2, z, 3 + random() * 7, h, 4, "#344653");
     for (let j = 0; j < 3; j++)
@@ -337,6 +359,81 @@ export function buildYard(scene: T.Scene) {
     box(forklift, s * 0.48, 0.2, -1.9, 0.16, 0.12, 1.4, "#626e73");
   }
   sign(yard, "NORTHLINE   /   LOGISTICS", 11, 4.45, -20.24, 8, 0.72);
+  // Loading-bay doors, floodlit service windows and striped bumpers.
+  for (const x of [-15, -8, 8, 15]) {
+    box(yard, x, 2.1, -20.11, 4.8, 4.1, 0.24, "#253743");
+    for (let j = 0; j < 15; j++)
+      box(yard, x, 0.35 + j * 0.237, -19.95, 4.38, 0.19, 0.07, "#586774");
+    for (const side of [-1, 1]) {
+      box(yard, x + side * 2.32, 1.99, -19.93, 0.13, 3.95, 0.15, "#78848a");
+      box(yard, x + side * 2.49, 0.55, -19.62, 0.15, 1.1, 0.15, "#c6a259");
+    }
+    for (let j = 0; j < 4; j++)
+      box(
+        yard,
+        x - 1.4 + j * 0.94,
+        3.0,
+        -19.88,
+        0.66,
+        0.3,
+        0.07,
+        "#8ba7a9",
+        true,
+      );
+    box(yard, x, 4.22, -19.86, 2.5, 0.13, 0.25, "#e8d4a2", true);
+  }
+  for (const x of [-16, 17]) {
+    for (let j = 0; j < 4; j++)
+      box(yard, x - 0.65 + j * 0.42, 0.21, 18, 0.25, 0.42, 2.6, "#8a7259");
+    solid(x, 18, 1.9, 2.5, 0.66, "#9c8667");
+    for (let j = 0; j < 3; j++)
+      box(yard, x - 0.69 + j * 0.65, 0.67, 18, 0.09, 0.045, 2.51, "#414b51");
+  }
+  // South rail siding. A raised freight platform splits two parallel tracks.
+  for (const x of [-11, 10]) {
+    for (const off of [-0.81, 0.81])
+      box(yard, x + off, 0.09, 25, 0.09, 0.16, 16, "#909699");
+    for (let z = 17; z < 33; z += 0.85)
+      box(yard, x, 0.055, z, 2.4, 0.09, 0.23, "#535250");
+  }
+  solid(0, 24, 4.2, 7, 1.05, "#65747b");
+  container(-13, 26, 7, 3, 3.0, "#845541", "SIDING 04");
+  container(14, 23, 6, 3, 2.6, "#436873", "RAIL OPS");
+  for (const x of [-7, 7]) {
+    solid(x, 28, 0.28, 0.3, 5.5, "#516570");
+    box(yard, x, 5.45, 28, 2.2, 0.22, 0.75, "#526370");
+    box(yard, x, 5.31, 28, 1.9, 0.09, 0.5, "#a8f4ff", true);
+    reflection(x, 26, "#80eeff75", 4, 10);
+  }
+  box(yard, 0, 5.4, 28, 14, 0.32, 0.3, "#4f646b");
+  sign(
+    yard,
+    "04   /   SOUTH RAIL",
+    0,
+    4.8,
+    27.8,
+    6,
+    0.88,
+    "#92edf0",
+    "#25383e",
+  ).rotation.y = Math.PI;
+  // Weathered paint and scuffs share a single repeatable roughness map.
+  const wear = document.createElement("canvas");
+  wear.width = wear.height = 128;
+  const wc = wear.getContext("2d")!;
+  wc.fillStyle = "#b6b6b6";
+  wc.fillRect(0, 0, 128, 128);
+  for (let i = 0; i < 2400; i++) {
+    wc.fillStyle = random() > 0.4 ? "#48484855" : "#ededed77";
+    wc.fillRect(random() * 128, random() * 128, random() * 4 + 0.3, 0.9);
+  }
+  const pat = new T.CanvasTexture(wear);
+  for (const m of mats.values())
+    if (m instanceof T.MeshStandardMaterial) {
+      m.roughnessMap = pat;
+      m.bumpMap = pat;
+      m.bumpScale = 0.035;
+    }
   // Batch repeated architecture by material to keep draw calls low.
   const rain = atmosphere(scene, yard);
   yard.updateMatrixWorld(true);
@@ -351,7 +448,12 @@ export function buildYard(scene: T.Scene) {
   scene.remove(yard);
   for (const [m, geos] of buckets) {
     const merged = mergeGeometries(geos);
-    if (merged) scene.add(new T.Mesh(merged, m));
+    if (merged) {
+      const mesh = new T.Mesh(merged, m);
+      mesh.castShadow = mesh.receiveShadow =
+        m instanceof T.MeshStandardMaterial;
+      scene.add(mesh);
+    }
     geos.forEach((g) => g.dispose());
   }
   const lamps = gates.map(([x, z]) =>
