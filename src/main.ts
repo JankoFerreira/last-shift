@@ -1,0 +1,604 @@
+import "./style.css";
+import * as T from "three";
+import { blocks, gates, buildYard, metal } from "./yard";
+import { gunModel, droneModel, Sound } from "./actors";
+import { createGameUI, type Mode } from "./GameUI";
+const display = createGameUI(document.getElementById("root")!, play);
+let uiError = "";
+const canvas = document.getElementById("view")! as HTMLCanvasElement,
+  scene = new T.Scene(),
+  camera = new T.PerspectiveCamera(72, 1, 0.06, 115);
+function makeRenderer() {
+  try {
+    return new T.WebGLRenderer({
+      canvas,
+      antialias: true,
+      powerPreference: "high-performance",
+    });
+  } catch (e) {
+    display({
+      mode: "menu",
+      hp: 100,
+      ammo: 12,
+      wave: 1,
+      remaining: 0,
+      reloading: false,
+      notice: "",
+      hit: false,
+      hurt: 0,
+      score: 0,
+      accuracy: 0,
+      best: 0,
+      disabled: true,
+      error:
+        "WebGL 2 is unavailable. Enable graphics acceleration in your browser and reopen the game.",
+    });
+    throw e;
+  }
+}
+const renderer = makeRenderer();
+renderer.autoClear = false;
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.6));
+const { pick, lamps, rain } = buildYard(scene),
+  view = new T.Scene(),
+  gunCam = new T.PerspectiveCamera(55, 1, 0.015, 4),
+  { gun, slide, mag, flash } = gunModel();
+gun.scale.setScalar(0.84);
+view.add(gun, new T.HemisphereLight(0xe0efff, 0x707b85, 2.5));
+const keyLight = new T.DirectionalLight(0xffdcac, 2.6);
+keyLight.position.set(-2, 4, -2);
+view.add(keyLight);
+function resize() {
+  renderer.setSize(innerWidth, innerHeight, false);
+  camera.aspect = gunCam.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  gunCam.updateProjectionMatrix();
+}
+resize();
+addEventListener("resize", resize);
+const sound = new Sound(),
+  keys = new Set<string>(),
+  player = new T.Vector3(0, 0, 10),
+  ray = new T.Ray(),
+  dir = new T.Vector3(),
+  tmp = new T.Vector3();
+const bounds = blocks.map(
+  (b) =>
+    new T.Box3(
+      new T.Vector3(b.x - b.w / 2, 0, b.z - b.d / 2),
+      new T.Vector3(b.x + b.w / 2, b.h, b.z + b.d / 2),
+    ),
+);
+
+let mode: Mode = "menu",
+  yaw = 0,
+  pitch = 0,
+  vy = 0,
+  grounded = true,
+  jump = false,
+  hp = 100,
+  ammo = 12,
+  reload = 0,
+  kick = 0,
+  hit = 0,
+  hurt = 0,
+  score = 0,
+  hits = 0,
+  shots = 0,
+  wave = 1,
+  queued = 0,
+  spawnTimer = 0,
+  gate = 0,
+  breather = 0,
+  clock = 0,
+  pickTimer = 0,
+  notice = "",
+  noticeTime = 0,
+  spawned = 0,
+  best = 0,
+  lockPending = false;
+try {
+  best = Number(localStorage.getItem("last-shift.best")) || 0;
+} catch {}
+type Drone = ReturnType<typeof droneModel> & {
+  heavy: boolean;
+  health: number;
+  state: "hunt" | "warn" | "charge" | "recover";
+  timer: number;
+  dx: number;
+  dz: number;
+  phase: number;
+  blink: number;
+};
+const enemies: Drone[] = [],
+  sparks: { mesh: T.Mesh; v: T.Vector3; life: number }[] = [];
+const shard = new T.OctahedronGeometry(0.065);
+function explode(pos: T.Vector3, n: number) {
+  for (let i = 0; i < n; i++) {
+    const mesh = new T.Mesh(shard, metal(i % 2 ? "#ffb74c" : "#ffead0", true));
+    mesh.position.copy(pos);
+    scene.add(mesh);
+    sparks.push({
+      mesh,
+      v: new T.Vector3(
+        Math.random() * 7 - 3.5,
+        Math.random() * 5,
+        Math.random() * 7 - 3.5,
+      ),
+      life: 0.16 + Math.random() * 0.23,
+    });
+  }
+}
+function announce(s: string, time = 1.7) {
+  notice = s;
+  noticeTime = time;
+}
+function updateHUD() {
+  display({
+    mode,
+    hp: Math.ceil(hp),
+    ammo,
+    wave,
+    remaining: queued + enemies.length,
+    reloading: reload > 0,
+    notice:
+      breather > 0
+        ? "YARD CLEAR   /   NEXT WAVE IN " + Math.ceil(breather)
+        : noticeTime > 0
+          ? notice
+          : "",
+    hit: hit > 0,
+    hurt: mode === "active" ? hurt * 0.75 : 0,
+    score,
+    accuracy: shots ? Math.round((hits / shots) * 100) : 0,
+    best,
+    error: uiError,
+    disabled: false,
+  });
+}
+function menu(m: Mode) {
+  mode = m;
+  keys.clear();
+  jump = false;
+  if (document.pointerLockElement) document.exitPointerLock();
+  const end = m === "dead" || m === "won";
+  if (end) {
+    best = Math.max(best, score);
+    try {
+      localStorage.setItem("last-shift.best", String(best));
+    } catch {}
+  }
+  updateHUD();
+}
+function waveStart() {
+  queued = 2 + wave * 2;
+  spawned = 0;
+  gate = wave === 1 ? 0 : (wave - 1) % 3;
+  spawnTimer = 0.85;
+  breather = 0;
+  announce("WAVE 0" + wave + "   /   GATE 0" + (gate + 1), 2);
+}
+function reset() {
+  for (const a of enemies) scene.remove(a.root);
+  enemies.length = 0;
+  for (const p of sparks) scene.remove(p.mesh);
+  sparks.length = 0;
+  player.set(0, 0, 10);
+  yaw =
+    pitch =
+    vy =
+    reload =
+    kick =
+    hit =
+    hurt =
+    score =
+    hits =
+    shots =
+    clock =
+    pickTimer =
+      0;
+  grounded = true;
+  hp = 100;
+  ammo = 12;
+  wave = 1;
+  pick.visible = true;
+  waveStart();
+}
+async function play() {
+  if (lockPending) return;
+  lockPending = true;
+  sound.start();
+  try {
+    await canvas.requestPointerLock();
+    if (document.pointerLockElement !== canvas) throw Error();
+    if (mode !== "paused") reset();
+    mode = "active";
+    uiError = "";
+    updateHUD();
+  } catch {
+    uiError =
+      "Mouse capture was blocked. Click again, or open the game in its own browser tab.";
+  } finally {
+    lockPending = false;
+    updateHUD();
+  }
+}
+document.addEventListener("pointerlockchange", () => {
+  if (mode === "active" && document.pointerLockElement !== canvas)
+    menu("paused");
+});
+addEventListener("blur", () => {
+  if (mode === "active") menu("paused");
+});
+addEventListener("mousemove", (e) => {
+  if (mode === "active") {
+    yaw -= e.movementX * 0.0022;
+    pitch = T.MathUtils.clamp(pitch - e.movementY * 0.0022, -1.47, 1.47);
+  }
+});
+addEventListener("keydown", (e) => {
+  if (mode !== "active") return;
+  if (["Space", "Tab", "ArrowUp", "ArrowDown"].includes(e.code))
+    e.preventDefault();
+  if (e.code === "Escape") {
+    menu("paused");
+    return;
+  }
+  keys.add(e.code);
+  if (e.repeat) return;
+  if (e.code === "Space") jump = true;
+  if (e.code === "KeyR" && !reload && ammo < 12) {
+    reload = 1.05;
+    sound.tone(310, 120, 0.07, 0.09, "triangle");
+  }
+});
+addEventListener("keyup", (e) => keys.delete(e.code));
+function look() {
+  camera.position.copy(player);
+  camera.position.y += 1.58;
+  camera.rotation.order = "YXZ";
+  camera.rotation.set(pitch, yaw, 0);
+}
+function fire() {
+  if (mode !== "active" || reload) return;
+  if (ammo === 0) {
+    sound.tone(180, 80, 0.04, 0.07, "square");
+    return;
+  }
+  ammo--;
+  shots++;
+  kick = 1;
+  sound.fire();
+  look();
+  camera.getWorldDirection(dir);
+  ray.set(camera.position, dir);
+  let nearest = 100,
+    enemy: Drone | undefined;
+  for (const b of bounds) {
+    if (ray.intersectBox(b, tmp))
+      nearest = Math.min(nearest, tmp.distanceTo(ray.origin));
+  }
+  for (const a of enemies) {
+    a.root.updateMatrixWorld(true);
+    const caster = new T.Raycaster(ray.origin, dir, 0, nearest);
+    const contact = caster.intersectObject(a.root, true)[0];
+    if (contact && contact.distance < nearest) {
+      nearest = contact.distance;
+      enemy = a;
+    }
+  }
+  if (nearest < 100) explode(ray.at(nearest, tmp), enemy ? 4 : 2);
+  if (enemy) {
+    hits++;
+    hit = 0.16;
+    enemy.blink = 0.12;
+    enemy.health--;
+    sound.tone(930, 530, 0.075, 0.065, "triangle");
+    if (enemy.health <= 0) {
+      score += enemy.heavy ? 260 : 100;
+      explode(enemy.root.position, 12);
+      scene.remove(enemy.root);
+      enemies.splice(enemies.indexOf(enemy), 1);
+    }
+  }
+  updateHUD();
+}
+canvas.onmousedown = (e) => {
+  if (e.button === 0) fire();
+};
+canvas.oncontextmenu = (e) => e.preventDefault();
+function over(x: number, z: number, r: number, b: (typeof blocks)[number]) {
+  return Math.abs(x - b.x) < b.w / 2 + r && Math.abs(z - b.z) < b.d / 2 + r;
+}
+function move(dt: number) {
+  let x = Number(keys.has("KeyD")) - Number(keys.has("KeyA")),
+    z = Number(keys.has("KeyS")) - Number(keys.has("KeyW"));
+  const len = Math.hypot(x, z);
+  if (len) {
+    x /= len;
+    z /= len;
+  }
+  const speed = keys.has("ShiftLeft") || keys.has("ShiftRight") ? 9.3 : 6.3,
+    s = Math.sin(yaw),
+    c = Math.cos(yaw);
+  if (jump && grounded) {
+    vy = 7.95;
+    grounded = false;
+  }
+  jump = false;
+  const dx = (x * c + z * s) * speed * dt,
+    dz = (-x * s + z * c) * speed * dt;
+  function clear(x: number, z: number) {
+    return !blocks.some((b) => b.h > player.y + 0.015 && over(x, z, 0.28, b));
+  }
+  const nx = T.MathUtils.clamp(player.x + dx, -19.7, 19.7),
+    nz = T.MathUtils.clamp(player.z + dz, -18.6, 18.6);
+  if (clear(nx, player.z)) player.x = nx;
+  if (clear(player.x, nz)) player.z = nz;
+  let floor = 0;
+  for (const b of blocks)
+    if (b.h <= player.y + 0.02 && over(player.x, player.z, 0.275, b))
+      floor = Math.max(floor, b.h);
+  vy -= 20 * dt;
+  player.y += vy * dt;
+  if (player.y <= floor) {
+    player.y = floor;
+    vy = 0;
+    grounded = true;
+  } else grounded = false;
+  look();
+}
+function spawn() {
+  const heavy = wave >= 2 && (spawned + wave) % 3 === 0,
+    model = droneModel(heavy),
+    [x, z] = gates[gate];
+  model.root.position.set(x, 1.58, z);
+  scene.add(model.root);
+  enemies.push({
+    ...model,
+    heavy,
+    health: heavy ? 5 : 2,
+    state: "hunt",
+    timer: 0,
+    dx: 0,
+    dz: 0,
+    phase: Math.random() * 6,
+    blink: 0,
+  });
+  queued--;
+  spawned++;
+  gate = (gate + 1) % 3;
+  spawnTimer = Math.max(1.1, 3.1 - wave * 0.32);
+}
+function damage(n: number) {
+  hp = Math.max(0, hp - n);
+  hurt = 0.8;
+  sound.tone(103, 38, 0.19, 0.18, "triangle");
+  if (hp === 0) menu("dead");
+}
+function drones(dt: number) {
+  for (const a of enemies) {
+    const p = a.root.position,
+      dx = player.x - p.x,
+      dz = player.z - p.z,
+      d = Math.hypot(dx, dz) || 0.001;
+    a.timer -= dt;
+    a.blink -= dt;
+    let vx = 0,
+      vz = 0;
+    if (a.state === "hunt") {
+      a.root.rotation.y = Math.atan2(dx, dz);
+      if (a.heavy && d < 9 && a.timer <= 0) {
+        a.state = "warn";
+        a.timer = 0.82;
+        a.dx = dx / d;
+        a.dz = dz / d;
+        sound.tone(320, 740, 0.32, 0.065, "sawtooth");
+      } else {
+        const speed = a.heavy ? 1.95 : 2.9 + wave * 0.21;
+        vx = (dx / d) * speed;
+        vz = (dz / d) * speed;
+        if (
+          !a.heavy &&
+          d < 1.1 &&
+          Math.abs(p.y - player.y - 1.3) < 1.35 &&
+          a.timer <= 0
+        ) {
+          damage(9);
+          a.timer = 1.1;
+          if (mode !== "active") return;
+        }
+      }
+    } else if (a.state === "warn" && a.timer <= 0) {
+      a.state = "charge";
+      a.timer = 0.69;
+    } else if (a.state === "charge") {
+      vx = a.dx * 16;
+      vz = a.dz * 16;
+      if (d < 1.3 && Math.abs(p.y - player.y - 1.3) < 1.3) {
+        damage(22);
+        a.timer = 0;
+        if (mode !== "active") return;
+      }
+      if (
+        a.timer <= 0 ||
+        blocks.some(
+          (b) => b.h > p.y - 0.2 && over(p.x + vx * dt, p.z + vz * dt, 0.45, b),
+        ) ||
+        Math.abs(p.x + vx * dt) > 20 ||
+        Math.abs(p.z + vz * dt) > 19
+      ) {
+        a.state = "recover";
+        a.timer = 1.55;
+        vx = vz = 0;
+      }
+    } else if (a.state === "recover" && a.timer <= 0) {
+      a.state = "hunt";
+      a.timer = 1.4;
+    }
+    let target = player.y + 1.5 + Math.sin(clock * 3 + a.phase) * 0.14;
+    if (a.state === "hunt") {
+      for (const b of blocks) {
+        if (
+          over(p.x + vx * 0.4, p.z + vz * 0.4, 0.55, b) ||
+          over(p.x, p.z, 0.5, b)
+        )
+          target = Math.max(target, b.h + 0.8);
+        if (b.h + 0.45 > p.y && over(p.x + vx * dt, p.z + vz * dt, 0.48, b)) {
+          vx = vz = 0;
+        }
+      }
+      for (const other of enemies) {
+        if (other === a) continue;
+        let sx = p.x - other.root.position.x,
+          sz = p.z - other.root.position.z,
+          dd = Math.hypot(sx, sz);
+        if (dd > 0 && dd < 1.25) {
+          vx += (sx / dd) * (1.25 - dd) * 2;
+          vz += (sz / dd) * (1.25 - dd) * 2;
+        }
+      }
+    }
+    p.x = T.MathUtils.clamp(p.x + vx * dt, -20, 20);
+    p.z = T.MathUtils.clamp(p.z + vz * dt, -19, 19);
+    p.y = T.MathUtils.damp(p.y, target, 4, dt);
+    for (const eye of a.eyes)
+      eye.material = metal(
+        a.blink > 0
+          ? "#ffffff"
+          : a.state === "warn"
+            ? Math.sin(clock * 35) > 0
+              ? "#fff6a7"
+              : "#e76a00"
+            : a.state === "recover"
+              ? "#5ae7ec"
+              : a.heavy
+                ? "#ffb53b"
+                : "#ff433e",
+        true,
+      );
+    a.root.rotation.z =
+      a.state === "recover" ? 0.3 : Math.sin(clock * 4 + a.phase) * 0.035;
+  }
+}
+function tick(dt: number) {
+  clock += dt;
+  move(dt);
+  kick = Math.max(0, kick - dt * 7.5);
+  hit -= dt;
+  hurt = Math.max(0, hurt - dt * 2.2);
+  noticeTime -= dt;
+  if (reload) {
+    reload = Math.max(0, reload - dt);
+    if (!reload) {
+      ammo = 12;
+      sound.tone(630, 220, 0.06, 0.09, "triangle");
+    }
+  }
+  if (queued) {
+    spawnTimer -= dt;
+    if (spawnTimer <= 0) spawn();
+  }
+  drones(dt);
+  if (mode !== "active") return;
+  if (!queued && !enemies.length) {
+    if (wave === 5) {
+      menu("won");
+      return;
+    }
+    if (!breather) {
+      breather = 4;
+      pickTimer = 0;
+      pick.visible = true;
+    } else if ((breather -= dt) <= 0) {
+      wave++;
+      waveStart();
+    }
+  }
+  if (pickTimer > 0) {
+    pickTimer -= dt;
+    pick.visible = pickTimer <= 0;
+  }
+  pick.rotation.y = clock;
+  pick.position.y = 0.76 + Math.sin(clock * 2) * 0.1;
+  if (pick.visible && hp < 100 && player.distanceTo(pick.position) < 1.7) {
+    hp = Math.min(100, hp + 45);
+    pick.visible = false;
+    pickTimer = 17;
+    announce("+45   /   MEDICAL SUPPLY");
+    sound.tone(460, 860, 0.19, 0.13);
+  }
+  for (const [i, l] of lamps.entries())
+    l.visible = !!queued && i === gate && Math.sin(clock * 15) > -0.3;
+  for (let i = sparks.length - 1; i >= 0; i--) {
+    const p = sparks[i];
+    p.life -= dt;
+    p.mesh.position.addScaledVector(p.v, dt);
+    p.v.y -= 12 * dt;
+    if (p.life <= 0) {
+      scene.remove(p.mesh);
+      sparks.splice(i, 1);
+    }
+  }
+}
+let prev = performance.now(),
+  acc = 0;
+function frame(now: number) {
+  const dt = Math.min(0.12, (now - prev) / 1000);
+  prev = now;
+  if (mode === "active") {
+    acc += dt;
+    while (acc >= 1 / 120 && mode === "active") {
+      tick(1 / 120);
+      acc -= 1 / 120;
+    }
+    updateHUD();
+  } else acc = 0;
+  if (mode === "menu") {
+    camera.position.set(-3.7, 2.8, 13.5);
+    camera.lookAt(4, 2, -9);
+  }
+  rain(mode === "menu" ? now / 1000 : clock);
+  renderer.clear();
+  renderer.render(scene, camera);
+  if (mode === "active" || mode === "paused") {
+    const load = reload ? Math.sin(Math.PI * (1 - reload / 1.05)) : 0;
+    gun.position.set(0.245, -0.216 - load * 0.14, -0.485 + kick * 0.055);
+    gun.rotation.set(kick * 0.22 - load * 0.54, 0.21, load * -0.73);
+    slide.position.z = kick * 0.055;
+    mag.position.y = -load * 0.23;
+    flash.visible = kick > 0.69;
+    flash.rotation.z = clock * 9;
+    renderer.clearDepth();
+    renderer.render(view, gunCam);
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+// Read-only development telemetry for reproducible movement and encounter checks.
+export function snapshot() {
+  return {
+    mode,
+    player: player.toArray(),
+    yaw,
+    pitch,
+    grounded,
+    ammo,
+    reload,
+    hp,
+    wave,
+    score,
+    shots,
+    hits,
+    queued,
+    breather,
+    best,
+    enemies: enemies.map((a) => ({
+      p: a.root.position.toArray(),
+      state: a.state,
+      heavy: a.heavy,
+    })),
+  };
+}
+
+updateHUD();
