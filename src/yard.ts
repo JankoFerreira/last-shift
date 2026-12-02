@@ -55,7 +55,7 @@ function texture(canvas: HTMLCanvasElement) {
   tex.anisotropy = 4;
   return tex;
 }
-function sign(
+export function sign(
   p: T.Object3D,
   s: string,
   x: number,
@@ -271,7 +271,7 @@ export function buildYard(scene: T.Scene) {
     box(group, 0, 4.7, 0, 6.7, 0.7, 0.64, "#394b56");
     sign(
       group,
-      "GATE 0" + (gates.findIndex((a) => a[0] === gx) + 1),
+      "GATE 0" + (gates.findIndex((a) => a[0] === gx && a[1] === gz) + 1),
       0,
       4.72,
       0.33,
@@ -467,5 +467,19 @@ export function buildYard(scene: T.Scene) {
     box(pick, 0, 0, side * 0.36, 0.45, 0.13, 0.03, "#91ffd1", true);
     box(pick, 0, 0, side * 0.36, 0.14, 0.44, 0.03, "#91ffd1", true);
   }
-  return { lamps, pick, rain };
+  const depot = new T.Group();
+  for (const obj of [...scene.children])
+    if (
+      obj !== ground &&
+      obj !== pick &&
+      !lamps.includes(obj as (typeof lamps)[number]) &&
+      !(
+        obj instanceof T.DirectionalLight ||
+        obj instanceof T.HemisphereLight ||
+        obj instanceof T.LineSegments
+      )
+    )
+      depot.add(obj);
+  scene.add(depot);
+  return { lamps, pick, rain, depot };
 }

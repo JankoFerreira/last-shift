@@ -1,8 +1,10 @@
+import { route } from "./campaign";
 import { createRoot } from "react-dom/client";
 
 export type Mode = "menu" | "active" | "paused" | "dead" | "won";
 export interface DisplayState {
   mode: Mode;
+  sector: number;
   weapon: string;
   grenades: number;
   chain: number;
@@ -31,7 +33,8 @@ function Hud({ state: s }: { state: DisplayState }) {
         <b>
           LS<span> //</span>
         </b>
-        <i /> WAVE <strong id="wave">{s.wave} / 5</strong>
+        <i /> {s.sector + 1}/3 &nbsp;{route[s.sector].name.toUpperCase()} <i />{" "}
+        WAVE <strong id="wave">{s.wave} / 5</strong>
         <i />
         <span id="left">{s.remaining} HOSTILES</span>
       </header>
@@ -116,14 +119,14 @@ function Menu({ state: s, play }: { state: DisplayState; play: () => void }) {
           {paused ? (
             "The yard is on hold. Resume when you’re ready."
           ) : s.mode === "won" ? (
-            "All five waves cleared. The depot is yours."
+            "All three yards secured. The relay is back online."
           ) : ended ? (
-            "The drones overran the yard on wave " + s.wave + "."
+            route[s.sector].name + " fell on wave " + s.wave + "."
           ) : (
             <>
-              Drones overhead. Sentinels on the tracks.
+              Clear the freight depot. Cross the foundry. Secure the relay.
               <br />
-              Hold for five waves. Land hits on the beat to build your score.
+              Five waves across three yards. Follow the green transfer gates.
             </>
           )}
         </p>

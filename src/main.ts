@@ -1,3 +1,4 @@
+import { createCampaign, route, gateZ } from "./campaign";
 import { lightDepot, bevelPanels } from "./lighting";
 import "./style.css";
 import { weapons, buildWeapon, walkerModel, nextFootstep } from "./arsenal";
@@ -20,6 +21,7 @@ function makeRenderer() {
   } catch (e) {
     display({
       mode: "menu",
+      sector: 0,
       weapon: "Service pistol",
       grenades: 2,
       chain: 0,
@@ -51,10 +53,14 @@ renderer.shadowMap.autoUpdate = false;
 renderer.shadowMap.needsUpdate = true;
 renderer.shadowMap.type = T.PCFShadowMap;
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.6));
-const { pick, lamps, rain } = buildYard(scene),
+const { pick, lamps, rain, depot } = buildYard(scene),
   view = new T.Scene(),
   gunCam = new T.PerspectiveCamera(55, 1, 0.015, 4),
   models = weapons.map((_, i) => buildWeapon(i));
+const campaign = createCampaign(scene, depot);
+let sector = 0,
+  exitOpen = false;
+campaign.select(0);
 lightDepot(scene, view);
 models.forEach((m) => bevelPanels(m.gun));
 const patrol = walkerModel(),
@@ -85,14 +91,16 @@ const sound = new Sound(),
   ray = new T.Ray(),
   dir = new T.Vector3(),
   tmp = new T.Vector3();
-const bounds = blocks.map(
-  (b) =>
-    new T.Box3(
-      new T.Vector3(b.x - b.w / 2, 0, b.z - b.d / 2),
-      new T.Vector3(b.x + b.w / 2, b.h, b.z + b.d / 2),
-    ),
-);
-
+function collisionBounds() {
+  return blocks.map(
+    (b) =>
+      new T.Box3(
+        new T.Vector3(b.x - b.w / 2, 0, b.z - b.d / 2),
+        new T.Vector3(b.x + b.w / 2, b.h, b.z + b.d / 2),
+      ),
+  );
+}
+let bounds = collisionBounds();
 let mode: Mode = "menu",
   yaw = 0,
   pitch = 0,
@@ -201,6 +209,7 @@ function announce(s: string, time = 1.7) {
 function updateHUD() {
   display({
     mode,
+    sector,
     weapon: weapons[slot].name,
     grenades,
     chain,
@@ -212,9 +221,10 @@ function updateHUD() {
     wave,
     remaining: queued + enemies.length,
     reloading: reload > 0,
-    notice:
-      breather > 0
-        ? "YARD CLEAR   /   NEXT WAVE IN " + Math.ceil(breather)
+    notice: exitOpen
+      ? exitHint()
+      : breather > 0
+        ? "WAVE CLEAR   /   NEXT WAVE IN " + Math.ceil(breather)
         : noticeTime > 0
           ? notice
           : "",
@@ -242,6 +252,47 @@ function menu(m: Mode) {
   }
   updateHUD();
 }
+function exitHint() {
+  const dx = route[sector].exitX - player.x,
+    dz = gateZ - player.z;
+  const angle = Math.atan2(-dx, -dz) - yaw;
+  const turn = ["AHEAD", "LEFT", "BEHIND", "RIGHT"][
+    ((Math.round(angle / (Math.PI / 2)) % 4) + 4) % 4
+  ];
+  return (
+    "EXIT " +
+    turn +
+    "  /  " +
+    Math.round(Math.hypot(dx, dz)) +
+    " m  /  " +
+    route[sector + 1].name.toUpperCase()
+  );
+}
+function selectSector(n: number) {
+  sector = n;
+  exitOpen = false;
+  campaign.select(n);
+  bounds = collisionBounds();
+  renderer.shadowMap.needsUpdate = true;
+  const [x, z] = route[n].med;
+  pick.position.set(x, 0.76, z);
+  pick.visible = true;
+  pickTimer = 0;
+}
+function enterNextSector() {
+  clearEffects();
+  selectSector(sector + 1);
+  player.set(0, 0, 20);
+  yaw = pitch = vy = 0;
+  grounded = true;
+  jump = held = aim = false;
+  keys.clear();
+  ads = stance = kick = hurt = 0;
+  look();
+  wave++;
+  waveStart();
+  announce("ENTERING  /  " + route[sector].name.toUpperCase(), 2.2);
+}
 function waveStart() {
   grenades = Math.min(3, grenades + (wave > 1 ? 1 : 0));
   queued = 2 + wave * 2;
@@ -251,7 +302,7 @@ function waveStart() {
   breather = 0;
   announce("WAVE 0" + wave + "   /   GATE 0" + (gate + 1), 2);
 }
-function reset() {
+function clearEffects() {
   while (traces.length) clearTrace(traces.length - 1);
   for (const a of enemies) scene.remove(a.root);
   enemies.length = 0;
@@ -259,6 +310,12 @@ function reset() {
   rings.length = 0;
   for (const p of sparks) scene.remove(p.mesh);
   sparks.length = 0;
+  for (const p of projectiles) scene.remove(p.mesh);
+  projectiles.length = 0;
+}
+function reset() {
+  clearEffects();
+  selectSector(0);
   player.set(0, 0, 10);
   yaw =
     pitch =
@@ -274,8 +331,6 @@ function reset() {
     pickTimer =
       0;
   grounded = true;
-  for (const p of projectiles) scene.remove(p.mesh);
-  projectiles.length = 0;
   switchTo(0);
   magazines = [12, 28, 6];
   held = aim = false;
@@ -578,6 +633,13 @@ function move(dt: number) {
   const dx = (x * c + z * s) * speed * dt,
     dz = (-x * s + z * c) * speed * dt;
   function clear(x: number, z: number) {
+    if (
+      sector < route.length - 1 &&
+      !campaign.passable() &&
+      Math.abs(x - route[sector].exitX) < 2.12 &&
+      Math.abs(z - gateZ) < 0.45
+    )
+      return false;
     return !blocks.some((b) => b.h > player.y + 0.015 && over(x, z, 0.28, b));
   }
   const nx = T.MathUtils.clamp(player.x + dx, -19.7, 19.7),
@@ -599,7 +661,7 @@ function move(dt: number) {
 }
 function spawn() {
   const heavy = wave >= 2 && (spawned + wave) % 3 === 0,
-    walker = !heavy && spawned % 3 === 1,
+    walker = !heavy && (sector === 1 ? spawned % 2 === 0 : spawned % 3 === 1),
     model = walker ? walkerModel() : droneModel(heavy),
     [x, z] = gates[gate];
   model.root.position.set(x, walker ? 0.96 : 1.58, z);
@@ -650,13 +712,17 @@ function drones(dt: number) {
         (b) => ray.intersectBox(b, tmp) && tmp.distanceTo(origin) < range,
       );
       if (a.state === "warn" && a.timer <= 0) {
-        launch(
-          origin,
-          new T.Vector3(a.dx, a.root.userData.elevation, a.dz).multiplyScalar(
-            10.5,
-          ),
-          false,
-        );
+        const targetBolt = new T.Vector3(
+          a.dx,
+          a.root.userData.elevation,
+          a.dz,
+        ).multiplyScalar(10.5);
+        launch(origin, targetBolt, false);
+        if (sector === 2) {
+          const up = new T.Vector3(0, 1, 0);
+          for (const angle of [-0.16, 0.16])
+            launch(origin, targetBolt.clone().applyAxisAngle(up, angle), false);
+        }
         a.state = "recover";
         a.timer = 1.7;
       } else if (a.state === "recover" && a.timer <= 0) {
@@ -805,7 +871,19 @@ function tick(dt: number) {
   for (let i = traces.length - 1; i >= 0; i--)
     if ((traces[i].time -= dt) <= 0) clearTrace(i);
   clock += dt;
+  const lastZ = player.z;
+  campaign.animate(exitOpen, dt);
   move(dt);
+  if (
+    exitOpen &&
+    campaign.passable() &&
+    Math.abs(player.x - route[sector].exitX) < 1.65 &&
+    lastZ !== player.z &&
+    (lastZ - gateZ) * (player.z - gateZ) <= 0
+  ) {
+    enterNextSector();
+    return;
+  }
   cooldown = Math.max(0, cooldown - dt);
   draw = Math.max(0, draw - dt);
   if (held && slot === 1 && ammo > 0) fire();
@@ -861,7 +939,14 @@ function tick(dt: number) {
       menu("won");
       return;
     }
-    if (!breather) {
+    if (wave === route[sector].lastWave) {
+      if (!exitOpen) {
+        exitOpen = true;
+        pickTimer = 0;
+        pick.visible = true;
+        sound.tone(330, 740, 0.45, 0.12, "triangle");
+      }
+    } else if (!breather) {
       breather = 4;
       pickTimer = 0;
       pick.visible = true;
@@ -954,6 +1039,8 @@ requestAnimationFrame(frame);
 export function snapshot() {
   return {
     mode,
+    sector,
+    exitOpen,
     player: player.toArray(),
     yaw,
     pitch,

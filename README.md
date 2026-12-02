@@ -41,7 +41,7 @@ Open http://127.0.0.1:4173. The build writes a conventional static site plus the
 
 ## Rhythm assault
 
-Hold the freight depot and south rail siding for five waves. Shots within 95 ms of the 120 BPM pulse build a bonus chain. The pistol fires one round per click, the repeater fires continuously while held, and the scattergun fires seven pellets per shell. Each weapon retains its own magazine. Switch during a reload to cancel it.
+Clear three distinct yards in one five-wave run. Wave 1 opens the Freight Depot transfer gate. Waves 2 and 3 secure the Iron Foundry. Waves 4 and 5 end at the Relay Station. Follow the HUD bearing and distance and walk through the raised green gate to enter the next arena. Health, weapons, ammunition, grenades and score carry forward. Shots within 95 ms of the 120 BPM pulse build a bonus chain. The pistol fires one round per click, the repeater fires continuously while held, and the scattergun fires seven pellets per shell. Each weapon retains its own magazine. Switch during a reload to cancel it.
 
 Red drones rush the player. Amber drones lock their charge direction after flashing. Pink ground sentinels walk around cover and telegraph a slow plasma bolt. Dodge sideways or crouch behind a lane divider. The rail platform opens a second loop behind the starting position. The green medical case on the northwest route restores up to 45 health.
 
